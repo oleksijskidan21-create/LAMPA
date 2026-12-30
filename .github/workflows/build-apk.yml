@@ -1,8 +1,8 @@
-name: Build Android APK
+name: Build KinoBatya APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -26,11 +26,45 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Debug APK
+      - name: Build APKs
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Upload Debug APK artifact
+      - name: Re-sign APKs with permanent keystore (if configured)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "Keystore secrets not set — keeping default debug signature."
+            exit 0
+          fi
+
+          echo "$KEYSTORE_BASE64" | base64 --decode > /tmp/kinobatya.keystore
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+
+          KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          find app/build/outputs/apk -name "*.apk" | while read -r apk; do
+            echo "Signing $apk ..."
+            aligned="${apk%.apk}-aligned.apk"
+            "$ZIPALIGN" -f -p 4 "$apk" "$aligned"
+            "$APKSIGNER" sign \
+              --ks /tmp/kinobatya.keystore \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$KEYSTORE_PASSWORD" \
+              --key-pass "pass:$KEY_PASS" \
+              --out "$apk" \
+              "$aligned"
+            rm -f "$aligned"
+            "$APKSIGNER" verify "$apk"
+          done
+          rm -f /tmp/kinobatya.keystore
+
+      - name: Upload KinoBatya APKs
         uses: actions/upload-artifact@v4
         with:
-          name: my-kinohub-debug-apk
+          name: kinobatya-apks
           path: app/build/outputs/apk/**/*.apk
